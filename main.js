@@ -1,33 +1,21 @@
-/* =====================================================
-   COSMOS – Space Dashboard
-   APIs:
-   1) NASA APOD              https://api.nasa.gov/planetary/apod
-   2) SpaceDevs Launches     https://ll.thespacedevs.com/2.2.0/launch/upcoming/
-   3) Solar System OpenData  https://api.le-systeme-solaire.net/rest/bodies
-   Docs: https://tinyurl.com/cosmos-docs  (Postman collection)
-   ===================================================== */
+ /* ================= CONFIG (غيّر من هنا فقط) ================= */
+const NASA_KEY = "NbNndfqrhBTK6gfbMTRq9cKfTDPRPQPDQNLtf7Mk"; // اعمل key مجاني من https://api.nasa.gov
 
-/* ================= CONFIG (غيّر من هنا فقط) ================= */
-const NASA_KEY = "m6ng7cG8ng8wfMDKJ9DrmhNgQRjf7bk7NTj7GPmD"; // اعمل key مجاني من https://api.nasa.gov (DEMO_KEY محدود جدًا)
-
-// كل API ليه قائمة مصادر: لو الأول فشل بيجرب اللي بعده تلقائيًا.
-// لو الـ Docs فيها Base URL مختلف/Proxy، حطه هنا في أول القائمة.
 const APOD_SOURCES = (date) => [
   `https://api.nasa.gov/planetary/apod?api_key=${NASA_KEY}&date=${date}`,
 ];
+// SpaceDevs 2.3.0 (من الـ Docs): الـ Production الأول، والـ Development احتياطي
 const LAUNCH_SOURCES = [
-  "https://ll.thespacedevs.com/2.2.0/launch/upcoming/?limit=10&mode=detailed",
-  "https://lldev.thespacedevs.com/2.2.0/launch/upcoming/?limit=10&mode=detailed", // نسخة تجريبية (بدون حد صارم)
+  "https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=10",
+  "https://lldev.thespacedevs.com/2.3.0/launches/upcoming/?limit=10",
 ];
-const PLANETS_API = "https://api.le-systeme-solaire.net/rest/bodies?filter[]=isPlanet,eq,true";
+// Solar System OpenData Proxy (من الـ Docs) + المصدر الرسمي احتياطي
 const PLANETS_SOURCES = [
-  PLANETS_API,
-  // Proxy احتياطي لو حصلت مشكلة CORS. لو الـ Docs فيها Proxy خاص بيكم استبدله هنا:
-  "https://api.allorigins.win/raw?url=" + encodeURIComponent(PLANETS_API),
+  "https://solar-system-opendata-proxy.vercel.app/api/planets",
+  "https://api.le-systeme-solaire.net/rest/bodies?filter[]=isPlanet,eq,true",
 ];
 
-/* ================= IMAGE SLOTS (أماكن الصور) =================
-   كل الصور في assets/images/ — غيّر الاسم هنا لو عايز صورة تانية */
+/* ================= IMAGE SLOTS ================= */
 const IMG = {
   planet: (key) => `./assets/images/${key}.png`,
   apodPlaceholder: "./assets/images/placeholder.webp",
@@ -40,7 +28,7 @@ const $ = (id) => document.getElementById(id);
 const setText = (id, v) => { const el = $(id); if (el) el.textContent = v ?? "N/A"; };
 const fmt = (n, d = 2) => (n == null || isNaN(n) ? "N/A" : Number(n).toLocaleString("en-US", { maximumFractionDigits: d }));
 const pad2 = (n) => String(n).padStart(2, "0");
-const isoOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; // تاريخ محلي (مش UTC)
+const isoOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const todayISO = () => isoOf(new Date());
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -62,7 +50,6 @@ async function getJSON(url, timeout = 12000) {
   } finally { clearTimeout(t); }
 }
 
-/* كاش في localStorage (بيحمي من الـ rate-limit ويشتغل لو النت وقع) */
 const cache = {
   get(key, ttl) {
     try {
@@ -87,12 +74,19 @@ async function fetchWithFallback(sources, { cacheKey, ttl = 0 } = {}) {
     } catch (e) {
       lastErr = e;
       console.warn("API source failed:", url, e.message);
-      if (e.status === 400 || e.status === 404) break; // خطأ في الطلب نفسه، مفيش فايدة من المصدر التاني
+      if (e.status === 400 || e.status === 404) continue; // جرّب المصدر التالي (ممكن الـ proxy بس هو اللي فيه المشكلة)
     }
   }
-  if (c) return c.data; // كاش قديم أفضل من شاشة فاضية
+  if (c) return c.data;
   throw lastErr || new Error("All sources failed");
 }
+
+/* بيطلّع المصفوفة من أي شكل رد (array مباشر أو داخل مفتاح) */
+const pickList = (data, ...keys) => {
+  if (Array.isArray(data)) return data;
+  for (const k of keys) if (Array.isArray(data?.[k])) return data[k];
+  return [];
+};
 
 /* ================= NAVIGATION ================= */
 const sections = document.querySelectorAll(".app-section");
@@ -105,7 +99,7 @@ function showSection(id) {
   window.scrollTo({ top: 0 });
   if (id === "launches" && !launchesLoaded) loadLaunches();
   if (id === "planets" && !planetsLoaded) loadPlanets();
-  const oc = bootstrap.Offcanvas.getInstance($("sidebar"));
+  const oc = window.bootstrap?.Offcanvas.getInstance($("sidebar"));
   if (oc) oc.hide();
 }
 navLinks.forEach((l) => l.addEventListener("click", (e) => { e.preventDefault(); showSection(l.dataset.section); }));
@@ -123,7 +117,6 @@ function shiftDay(iso, delta) {
   const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + delta); return isoOf(d);
 }
 
-/* >>> IMAGE SLOT: صورة اليوم. بتبدأ بـ placeholder.webp وبترجع له لو الـ API فشل <<< */
 function showApodPlaceholder(loading) {
   const img = $("apod-image");
   img.src = IMG.apodPlaceholder;
@@ -177,11 +170,11 @@ async function loadAPOD(date, allowFallback = false) {
   showApodPlaceholder(true);
   try {
     const data = await fetchWithFallback(APOD_SOURCES(date), { cacheKey: `cosmos:apod:${date}`, ttl: 24 * 3600e3 });
-    if (my !== apodReq) return; // طلب أحدث بدأ
+    if (my !== apodReq) return;
+    if (!data || !data.url) throw new Error("Unexpected APOD response");
     fillApod(data);
   } catch (err) {
     if (my !== apodReq) return;
-    // صورة اليوم ممكن ماتكونش نزلت لسه بتوقيت أمريكا -> جرّب امبارح تلقائيًا
     if (allowFallback) { apodInput.value = shiftDay(date, -1); return loadAPOD(apodInput.value, false); }
     const hint = err.status === 429 ? "NASA rate limit reached (DEMO_KEY). Add your own free key in index.js (NASA_KEY)." : err.message;
     apodError(hint);
@@ -197,26 +190,27 @@ const statusColor = (abbr) =>
 
 function launchInfo(l) {
   const d = l.net ? new Date(l.net) : null;
+  const status = l.status?.abbrev || "TBD";
   return {
     name: esc(l.name),
-    status: esc(l.status?.abbrev || "TBD"),
+    status: esc(status),
+    statusKey: status,
     provider: esc(l.launch_service_provider?.name || "Unknown"),
     rocket: esc(l.rocket?.configuration?.name || "Unknown"),
     date: d ? d.toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }) : "TBD",
     short: d ? d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "TBD",
     time: d ? d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) + " UTC" : "TBD",
     pad: esc(l.pad?.location?.name || l.pad?.name || "Unknown"),
-    country: esc(l.pad?.location?.country_code || "N/A"),
+    country: esc(l.pad?.country?.alpha_2_code || l.pad?.location?.country?.alpha_2_code || l.pad?.location?.country_code || "N/A"),
     desc: esc(l.mission?.description || "Details: TBD."),
-    image: l.image || l.thumbnail_url || "",
+    image: l.image?.image_url || l.image?.thumbnail_url || (typeof l.image === "string" ? l.image : "") || l.thumbnail_url || "",
     days: d ? Math.max(0, Math.ceil((d - Date.now()) / 864e5)) : null,
     url: l.url || "#",
   };
 }
 
-/* >>> IMAGE SLOT: صورة الرحلة. لو مفيش صورة أو فشلت بتظهر launch-placeholder.png <<< */
 const launchImg = (src, cls = "") =>
-  `<img src="${esc(src || IMG.launchPlaceholder)}" alt="Launch" loading="lazy" class="${cls}"
+  `<img src="${esc(typeof src === "string" ? src : "") || IMG.launchPlaceholder}" alt="Launch" loading="lazy" class="${cls}"
     onerror="this.onerror=null;this.src='${IMG.launchPlaceholder}'">`;
 
 function renderFeatured(l) {
@@ -228,7 +222,7 @@ function renderFeatured(l) {
         <div>
           <div class="d-flex gap-2 mb-3 flex-wrap">
             <span class="badge rounded-pill text-bg-primary bg-opacity-25 text-primary px-3 py-2"><i class="fas fa-star me-1"></i>Featured Launch</span>
-            <span class="badge rounded-pill text-bg-${statusColor(i.status)} bg-opacity-25 px-3 py-2">${i.status}</span>
+            <span class="badge rounded-pill text-bg-${statusColor(i.statusKey)} bg-opacity-25 px-3 py-2">${i.status}</span>
           </div>
           <h3 class="h2 fw-bold mb-3">${i.name}</h3>
           <div class="d-flex flex-wrap gap-3 text-secondary mb-3">
@@ -263,7 +257,7 @@ function renderLaunchCard(l) {
   <div class="col-12 col-md-6 col-xl-4">
     <div class="card-c launch-card">
       <div class="launch-thumb">${launchImg(i.image)}
-        <span class="badge text-bg-${statusColor(i.status)} position-absolute top-0 end-0 m-3 rounded-pill">${i.status}</span>
+        <span class="badge text-bg-${statusColor(i.statusKey)} position-absolute top-0 end-0 m-3 rounded-pill">${i.status}</span>
       </div>
       <div class="p-3 p-md-4 d-flex flex-column flex-grow-1">
         <h4 class="h6 fw-bold mb-2">${i.name}</h4>
@@ -288,7 +282,7 @@ let launchPromise = null;
 function fetchLaunches() {
   if (!launchPromise) {
     launchPromise = fetchWithFallback(LAUNCH_SOURCES, { cacheKey: "cosmos:launches", ttl: 15 * 60e3 })
-      .catch((e) => { launchPromise = null; throw e; }); // يسمح بإعادة المحاولة
+      .catch((e) => { launchPromise = null; throw e; });
   }
   return launchPromise;
 }
@@ -297,7 +291,7 @@ async function loadLaunches() {
   $("launches-grid").innerHTML = `<div class="col-12 text-center py-5"><i class="fas fa-spinner fa-spin fs-1 text-primary"></i></div>`;
   try {
     const data = await fetchLaunches();
-    const list = data.results || [];
+    const list = pickList(data, "results", "launches", "data");
     launchesLoaded = true;
     setText("launches-count", list.length);
     if (list.length) renderFeatured(list[0]);
@@ -312,10 +306,7 @@ async function loadLaunches() {
   }
 }
 
-/* ================= 3) PLANETS =================
-   بيانات محلية كاملة لكل كوكب (تظهر فورًا وتكمّل أي حقل ناقص)
-   + Solar System OpenData API بيحدّث الأرقام لما يرد.
-   الوحدات: km / kg / g/cm³ / days / hours / m/s² / °C / km/s            */
+/* ================= 3) PLANETS ================= */
 const ORDER = ["mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"];
 const DEFAULT_PLANET = "earth";
 
@@ -389,15 +380,14 @@ const TYPE_BADGE = { Terrestrial: "bg-warning-subtle text-warning-emphasis", "Ga
 const AU = 149597870.7;
 const mkm = (km) => (km ? `${fmt(km / 1e6, 1)}M km` : "N/A");
 
-// نسخة قابلة للتعديل من البيانات المحلية (الـ API بيكتب فوقها)
 const planets = JSON.parse(JSON.stringify(PLANET_DATA));
 let currentPlanet = DEFAULT_PLANET;
 
-/* ---- دمج بيانات الـ API فوق المحلية (بس لو القيمة موجودة) ---- */
+/* دمج بيانات الـ API فوق المحلية (بس لو القيمة موجودة) */
 function mergeApi(b) {
-  const k = (b.englishName || "").toLowerCase();
+  const k = (b.englishName || b.name || "").toLowerCase();
   const p = planets[k];
-  if (!p) return;
+  if (!p || b.isPlanet === false) return; // البروكسي بيرجّع كل الأجرام: ناخد الكواكب بس
   const set = (key, v) => { if (v != null && v !== "" && !(typeof v === "number" && isNaN(v))) p[key] = v; };
   set("semimajor", b.semimajorAxis);
   set("radius", b.meanRadius);
@@ -419,12 +409,10 @@ function mergeApi(b) {
   set("discoveryDate", b.discoveryDate);
 }
 
-/* >>> IMAGE SLOT: صور الكواكب في assets/images/<planet>.png <<< */
 const planetImg = (key) =>
   `<img src="${IMG.planet(key)}" alt="${planets[key].name}" class="planet-thumb" loading="lazy"
     onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'planet-dot',style:'background:${planets[key].color}'}))">`;
 
-/* ---- الكروت اللي فوق ---- */
 function renderPlanetCards() {
   $("planets-grid").innerHTML = ORDER.map((k) => `
     <div class="col">
@@ -441,7 +429,6 @@ function renderPlanetCards() {
   });
 }
 
-/* ---- تفاصيل الكوكب المختار ---- */
 function showPlanet(key) {
   const p = planets[key];
   if (!p) return;
@@ -489,7 +476,6 @@ function showPlanet(key) {
     .join("");
 }
 
-/* ---- جدول المقارنة ---- */
 function renderComparison() {
   const earthMass = planets.earth.massV * 10 ** planets.earth.massE;
   $("planet-comparison-tbody").innerHTML = ORDER.map((k) => {
@@ -519,10 +505,10 @@ function renderPlanets() {
 
 async function loadPlanets() {
   planetsLoaded = true;
-  renderPlanets(); // يظهر فورًا من البيانات المحلية (مفيش انتظار ولا شاشة فاضية)
+  renderPlanets(); // يظهر فورًا من البيانات المحلية
   try {
     const data = await fetchWithFallback(PLANETS_SOURCES, { cacheKey: "cosmos:planets", ttl: 24 * 3600e3 });
-    (data.bodies || []).forEach(mergeApi); // تحديث الأرقام من الـ API
+    pickList(data, "bodies", "planets", "data").forEach(mergeApi);
     renderPlanets();
   } catch (err) {
     console.warn("Planets API failed, using built-in data:", err);
@@ -530,6 +516,6 @@ async function loadPlanets() {
 }
 
 /* ================= INIT ================= */
-loadAPOD(todayISO(), true);   // لو صورة النهاردة لسه ماتنشرتش، بيجيب امبارح تلقائيًا
-loadPlanets();                // الكواكب جاهزة من أول لحظة
-fetchLaunches().then((d) => setText("launches-count", (d.results || []).length)).catch(() => {});
+loadAPOD(todayISO(), true);
+loadPlanets();
+fetchLaunches().then((d) => setText("launches-count", pickList(d, "results", "launches", "data").length)).catch(() => {});
